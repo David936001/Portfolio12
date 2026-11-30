@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Actualités – IA & Cybersécurité</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<div class="container">
+
+  <aside class="sidebar">
+
+    <div class="profile">
+      <img src="davidpic.png" alt="Photo de David Gunenc">
+      <h1>David Gunenc</h1>
+      <h2>Développeur Web & Applications</h2>
+    </div>
+
+    <div class="info">
+      <p>📞 07 67 25 89 21</p>
+      <p>✉️ davidgunenc@gmail.com</p>
+    </div>
+
+    <span class="tag">Bac+2</span>
+
+  </aside>
+
+
+  <main class="main">
+
+    <nav class="nav">
+      <a href="index.html">Profil</a>
+      <a href="diplomes.html">Diplômes</a>
+      <a href="competences.html">Compétences</a>
+      <a href="experience.html">Expérience</a>
+      <a href="projets.html">Projets</a>
+      <a href="veille.html">Veille</a>
+      <a href="contact.html">Contact</a>
+      <a href="Certification.html">Certification</a>
+    </nav>
+
+
+    <h3>Actualités en temps réel – IA générative & Cybersécurité</h3>
+
+    <p>
+      Derniers articles publiés sur le thème de l'intelligence artificielle
+      appliquée à la cybersécurité, récupérés via des flux RSS francophones
+      spécialisés et NewsAPI. Les actualités se mettent à jour automatiquement.
+    </p>
+
+    <!-- Barre d'info + bouton actualiser -->
+    <div style="display:flex; justify-content:space-between; align-items:center;
+                margin: 20px 0; padding: 12px 16px; background:#f4f6f9;
+                border-radius: 8px; font-size: 0.9em; flex-wrap:wrap; gap:10px;">
+      <span>
+        🕒 Dernière mise à jour : <strong id="last-update">–</strong>
+        &nbsp;|&nbsp; 📡 Sources actives : <strong id="sources-count">–</strong>
+      </span>
+      <button id="refresh-btn" style="padding:8px 14px; border:none;
+              background:#2563eb; color:white; border-radius:6px;
+              cursor:pointer; font-size:0.9em;">
+        🔄 Actualiser maintenant
+      </button>
+    </div>
+
+    <div id="newsapi-results">
+      <p>Chargement des actualités...</p>
+    </div>
+
+  </main>
+
+</div>
+
+
+<script>
+// ═════════════════════════════════════════════
+// CONFIGURATION
+// ═════════════════════════════════════════════
+
+// NewsAPI (fonctionne uniquement depuis http://localhost avec le plan gratuit)
+const NEWSAPI_KEY = '7a54e513da494a5491ae73ff5910163d';
+const NEWSAPI_URL =
+  'https://newsapi.org/v2/everything' +
+  '?q=' + encodeURIComponent('cybersécurité AND ("intelligence artificielle" OR IA)') +
+  '&language=fr&sortBy=publishedAt&pageSize=10' +
+  '&apiKey=' + NEWSAPI_KEY;
+
+// Flux RSS francophones IA + cybersécurité
+const feeds = [
+  { name: 'ANSSI / CERT-FR',           url: 'https://www.cert.ssi.gouv.fr/feed/' },
+  { name: 'Le Monde Informatique',     url: 'https://www.lemondeinformatique.fr/flux-rss/thematique/securite/rss.xml' },
+  { name: 'IT Social – Cybersécurité', url: 'https://itsocial.fr/category/cybersecurite/feed/' },
+  { name: 'Zataz',                     url: 'https://www.zataz.com/feed/' },
+  { name: 'UnderNews',                 url: 'https://www.undernews.fr/feed' },
+  { name: 'Actu IA',                   url: 'https://www.actuia.com/feed/' }
+];
+
+const ITEMS_PER_FEED = 4;
+const MAX_ARTICLES = 15;
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const FETCH_TIMEOUT_MS = 10000;
+
+const container     = document.getElementById('newsapi-results');
+const lastUpdateEl  = document.getElementById('last-update');
+const sourcesCount  = document.getElementById('sources-count');
+const refreshBtn    = document.getElementById('refresh-btn');
+
+
+// ═════════════════════════════════════════════
+// OUTILS
+// ═════════════════════════════════════════════
+
+// fetch avec délai maximum
+function fetchWithTimeout(url, ms = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(url, { signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+}
+
+// Protection contre l'injection HTML
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Autorise uniquement les liens http(s)
+function safeUrl(url) {
+  return /^https?:\/\//i.test(url) ? url : '#';
+}
+
+// Convertit les dates en objet Date valide (ou null)
+function parseDate(d) {
+  if (!d) return null;
+  // Format rss2json : "2025-01-31 14:22:10" (UTC)
+  let s = String(d);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
+    s = s.replace(' ', 'T') + 'Z';
+  }
+  const date = new Date(s);
+  return isNaN(date) ? null : date;
+}
+
+
+// ═════════════════════════════════════════════
+// MÉTHODE 1 : rss2json (compatible CORS)
+// ═════════════════════════════════════════════
+async function viaRss2Json(feed) {
+  const url = 'https://api.rss2json.com/v1/api.json?rss_url=' +
+              encodeURIComponent(feed.url);
+  const res = await fetchWithTimeout(url);
+  if (!res.ok) throw new Error('rss2json HTTP ' + res.status);
+  const data = await res.json();
+  if (data.status !== 'ok') throw new Error('rss2json: ' + data.message);
+
+  return data.items.map(item => ({
+    title:  item.title,
+    link:   item.link,
+    date:   parseDate(item.pubDate),
+    source: feed.name
+  }));
+}
+
+
+// ═════════════════════════════════════════════
+// MÉTHODE 2 & 3 : proxys CORS + lecture XML native
+// ═════════════════════════════════════════════
+const proxies = [
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?' + encodeURIComponent(u)
+];
+
+function parseXmlFeed(xmlText, feedName) {
+  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('XML invalide');
+
+  const nodes = [...doc.querySelectorAll('item, entry')];
+  return nodes.map(n => {
+    const get = tag => n.querySelector(tag)?.textContent?.trim() || '';
+    // RSS : <link>texte</link> — Atom : <link href="..."/>
+    const linkEl = n.querySelector('link');
+    const link = linkEl?.getAttribute('href') || linkEl?.textContent?.trim() || '';
+    return {
+      title:  get('title'),
+      link:   link,
+      date:   parseDate(get('pubDate') || get('published') || get('updated') || get('dc\\:date')),
+      source: feedName
+    };
+  });
+}
+
+async function viaProxy(feed) {
+  let lastError;
+  for (const makeUrl of proxies) {
+    try {
+      const res = await fetchWithTimeout(makeUrl(feed.url));
+      if (!res.ok) throw new Error('Proxy HTTP ' + res.status);
+      const text = await res.text();
+      return parseXmlFeed(text, feed.name);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
+
+// ═════════════════════════════════════════════
+// Charge un flux : essaie rss2json puis les proxys
+// ═════════════════════════════════════════════
+async function loadFeed(feed) {
+  try {
+    const items = await viaRss2Json(feed);
+    return items.slice(0, ITEMS_PER_FEED);
+  } catch (e1) {
+    try {
+      const items = await viaProxy(feed);
+      return items.slice(0, ITEMS_PER_FEED);
+    } catch (e2) {
+      console.warn('Flux indisponible : ' + feed.name, e1.message, e2.message);
+      return [];
+    }
+  }
+}
+
+
+// ═════════════════════════════════════════════
+// NewsAPI
+// ═════════════════════════════════════════════
+async function loadNewsApi() {
+  if (!NEWSAPI_KEY) return [];
+  try {
+    const res = await fetchWithTimeout(NEWSAPI_URL);
+    const data = await res.json();
+    if (data.status !== 'ok') throw new Error(data.message || 'Erreur NewsAPI');
+    return data.articles.map(a => ({
+      title:  a.title,
+      link:   a.url,
+      date:   parseDate(a.publishedAt),
+      source: (a.source && a.source.name ? a.source.name : 'NewsAPI')
+    }));
+  } catch (err) {
+    console.warn('NewsAPI indisponible (normal hors localhost) :', err.message);
+    return [];
+  }
+}
+
+
+// ═════════════════════════════════════════════
+// Fonction principale
+// ═════════════════════════════════════════════
+async function loadNews() {
+  container.innerHTML = '<p>Chargement des actualités...</p>';
+
+  try {
+    const [rssResults, newsApiResults] = await Promise.all([
+      Promise.all(feeds.map(loadFeed)),
+      loadNewsApi()
+    ]);
+
+    // Nombre de sources qui ont répondu
+    const okSources = rssResults.filter(r => r.length > 0).length +
+                      (newsApiResults.length > 0 ? 1 : 0);
+    sourcesCount.textContent = okSources + ' / ' + (feeds.length + 1);
+
+    // Fusion + dédoublonnage + tri par date
+    const seen = new Set();
+    const articles = [...rssResults.flat(), ...newsApiResults]
+      .filter(a => a.title && a.link && a.title !== '[Removed]')
+      .filter(a => {
+        if (seen.has(a.link)) return false;
+        seen.add(a.link);
+        return true;
+      })
+      .sort((a, b) => (b.date?.getTime() || 0) - (a.date?.getTime() || 0))
+      .slice(0, MAX_ARTICLES);
+
+    if (articles.length === 0) {
+      container.innerHTML =
+        '<p>Aucun article trouvé pour le moment. Vérifie ta connexion internet ' +
+        'ou ouvre la page via un serveur local (voir instructions).</p>';
+      return;
+    }
+
+    let html = '<div class="veille-links">';
+    articles.forEach(a => {
+      const dateStr = a.date
+        ? a.date.toLocaleDateString('fr-FR', {
+            day: '2-digit', month: '2-digit', year: 'numeric'
+          })
+        : '';
+      html += `
+        <div class="veille-card">
+          <a href="${escapeHtml(safeUrl(a.link))}" target="_blank" rel="noopener noreferrer">
+            <strong>${escapeHtml(a.title)}</strong><br>
+            <small>${escapeHtml(a.source)}${dateStr ? ' – ' + dateStr : ''}</small>
+          </a>
+        </div>
+      `;
+    });
+    html += '</div>';
+    container.innerHTML = html;
+
+    // Horodatage
+    lastUpdateEl.textContent = new Date().toLocaleTimeString('fr-FR', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+
+  } catch (err) {
+    console.error(err);
+    container.innerHTML = '<p>Impossible de charger les actualités.</p>';
+  }
+}
+
+
+// ═════════════════════════════════════════════
+// Lancement
+// ═════════════════════════════════════════════
+loadNews();
+setInterval(loadNews, REFRESH_INTERVAL_MS);
+
+refreshBtn.addEventListener('click', () => {
+  refreshBtn.disabled = true;
+  refreshBtn.textContent = '⏳ Chargement...';
+  loadNews().finally(() => {
+    setTimeout(() => {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = '🔄 Actualiser maintenant';
+    }, 1500);
+  });
+});
+</script>
+
+</body>
+</html>
